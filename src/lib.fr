@@ -1,5 +1,4 @@
-//! Encoding and decoding hexadecimal strings, with the API of Rust's
-//! `hex` crate.
+//! Encoding and decoding hexadecimal strings.
 //!
 //! [`encode`] and [`encode_upper`] write each byte as two hex digits;
 //! [`decode`] reads them back. The [`ToHex`] and [`FromHex`] traits do the
@@ -54,9 +53,9 @@ pub enum FromHexError {
 impl Display for FromHexError {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
-            FromHexError::InvalidHexCharacter { c, index } => f.write_fmt(
-                format_args!("Invalid character {:?} at position {}", *c, *index),
-            ),
+            FromHexError::InvalidHexCharacter { c, index } => {
+                f.write_fmt(format_args!("Invalid character {:?} at position {}", *c, *index))
+            }
             FromHexError::OddLength => f.write_str("Odd number of digits"),
             FromHexError::InvalidStringLength => f.write_str("Invalid string length"),
         }
