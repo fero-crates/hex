@@ -1,0 +1,80 @@
+use std::bench::{Bencher, black_box};
+
+fn make_bytes(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+    for _ in 0..len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push((state & 0xff) as u8);
+    }
+    out
+}
+
+#[bench]
+fn bench_encode_32b(b: &mut Bencher) {
+    let data = make_bytes(32);
+    b.set_bytes(data.len() as u64);
+    b.iter(|| {
+        let encoded = hex::encode(black_box(data.as_slice()));
+        black_box(encoded.len())
+    });
+}
+
+#[bench]
+fn bench_decode_32b(b: &mut Bencher) {
+    let data = make_bytes(32);
+    let encoded = hex::encode(data.as_slice());
+    b.set_bytes(encoded.len() as u64);
+    b.iter(|| {
+        let decoded = hex::decode(black_box(encoded.as_str())).unwrap();
+        black_box(decoded.len())
+    });
+}
+
+#[bench]
+fn bench_encode_64kb(b: &mut Bencher) {
+    let data = make_bytes(65_536);
+    b.set_bytes(data.len() as u64);
+    b.iter(|| {
+        let encoded = hex::encode(black_box(data.as_slice()));
+        black_box(encoded.len())
+    });
+}
+
+#[bench]
+fn bench_decode_64kb(b: &mut Bencher) {
+    let data = make_bytes(65_536);
+    let encoded = hex::encode(data.as_slice());
+    b.set_bytes(encoded.len() as u64);
+    b.iter(|| {
+        let decoded = hex::decode(black_box(encoded.as_str())).unwrap();
+        black_box(decoded.len())
+    });
+}
+
+#[bench]
+fn bench_encode_to_slice_64kb(b: &mut Bencher) {
+    let data = make_bytes(65_536);
+    let mut out = Vec::new();
+    out.resize(data.len() * 2, 0u8);
+    b.set_bytes(data.len() as u64);
+    b.iter(|| {
+        hex::encode_to_slice(black_box(data.as_slice()), out.as_mut_slice()).unwrap();
+        black_box(out[0])
+    });
+}
+
+#[bench]
+fn bench_decode_to_slice_64kb(b: &mut Bencher) {
+    let data = make_bytes(65_536);
+    let encoded = hex::encode(data.as_slice());
+    let mut out = Vec::new();
+    out.resize(data.len(), 0u8);
+    b.set_bytes(encoded.len() as u64);
+    b.iter(|| {
+        hex::decode_to_slice(black_box(encoded.as_str()), out.as_mut_slice()).unwrap();
+        black_box(out[0])
+    });
+}
