@@ -19,6 +19,8 @@
 //! assert_eq!(<[u8; 2]>::from_hex("cafe").unwrap(), [0xca, 0xfe]);
 //! ```
 
+#![deny(missing_docs)]
+
 use std::{
     convert::AsRef,
     error::Error,
