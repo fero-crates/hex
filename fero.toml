@@ -1,6 +1,6 @@
 [package]
 name = "hex"
-version = "0.1.2"
+version = "0.1.3"
 description = "Hexadecimal encoding and decoding"
 license = "MIT"
 repository = "https://github.com/fero-crates/hex"
