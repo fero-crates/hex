@@ -45,7 +45,12 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FromHexError {
     /// A character that is not a hex digit, at a byte offset.
-    InvalidHexCharacter { c: char, index: usize },
+    InvalidHexCharacter {
+        /// The offending character.
+        c: char,
+        /// The byte offset in the input where the invalid character starts.
+        index: usize,
+    },
     /// An odd number of digits.
     OddLength,
     /// Decoding into a fixed-size buffer: the digits do not fill it exactly.
@@ -75,20 +80,27 @@ static UPPER: [u8; 16] = [
 
 fn encode_with(data: &[u8], digits: &[u8; 16]) -> String {
     let n = data.len();
-    let mut v = Vec::with_capacity(2 * n);
-    v.resize(2 * n, 0u8);
-    {
-        let out = v.as_mut_slice();
+    let Some(out_len) = n.checked_mul(2) else {
+        panic!("hex: input too long");
+    };
+    let mut v = Vec::with_capacity(out_len);
+    let dst = v.as_mut_ptr();
+    unsafe {
         for i in 0..n {
             let b = data[i];
-            out[2 * i] = digits[(b >> 4) as usize];
-            out[2 * i + 1] = digits[(b & 15) as usize];
+            *dst.add(2 * i) = digits[(b >> 4) as usize];
+            *dst.add(2 * i + 1) = digits[(b & 15) as usize];
         }
+        v.set_len(out_len);
+        String::from_utf8_unchecked(v)
     }
-    unsafe { String::from_utf8_unchecked(v) }
 }
 
 /// Encodes `data` as a string of lowercase hex digits, two per byte.
+///
+/// # Panics
+///
+/// Panics if `2 * data.as_ref().len()` overflows `usize`.
 ///
 /// # Examples
 ///
@@ -102,6 +114,10 @@ pub fn encode<T: AsRef<[u8]>>(data: T) -> String {
 }
 
 /// Encodes `data` as a string of uppercase hex digits, two per byte.
+///
+/// # Panics
+///
+/// Panics if `2 * data.as_ref().len()` overflows `usize`.
 ///
 /// # Examples
 ///
@@ -126,25 +142,31 @@ fn digit(c: u8) -> u8 {
     }
 }
 
-fn decode_into(data: &[u8], out: &mut [u8]) -> Result<(), FromHexError> {
-    for i in 0..out.len() {
-        let hi = digit(data[2 * i]);
-        if hi == 255 {
-            return Err(FromHexError::InvalidHexCharacter {
-                c: data[2 * i] as char,
-                index: 2 * i,
-            });
-        }
-        let lo = digit(data[2 * i + 1]);
-        if lo == 255 {
-            return Err(FromHexError::InvalidHexCharacter {
-                c: data[2 * i + 1] as char,
-                index: 2 * i + 1,
-            });
-        }
-        out[i] = hi << 4 | lo;
+// Extracts the offending UTF-8 character starting at `index`, falling back to
+// the raw byte as a `char` if the bytes at `index` are not valid UTF-8.
+fn invalid_char(data: &[u8], index: usize) -> char {
+    let b = data[index];
+    if b < 0x80 {
+        return b as char;
     }
-    Ok(())
+    let end = if data.len() - index > 4 {
+        index + 4
+    } else {
+        data.len()
+    };
+    let tail = &data[index..end];
+    match std::str::from_utf8(tail) {
+        Ok(s) => s.chars().next().unwrap_or(b as char),
+        Err(e) => {
+            let valid = e.valid_up_to();
+            if valid > 0 {
+                let s = unsafe { std::str::from_utf8_unchecked(&tail[..valid]) };
+                s.chars().next().unwrap_or(b as char)
+            } else {
+                b as char
+            }
+        }
+    }
 }
 
 /// Decodes a string of hex digits into the bytes it stands for.
@@ -172,9 +194,31 @@ pub fn decode<T: AsRef<[u8]>>(data: T) -> Result<Vec<u8>, FromHexError> {
     if d.len() % 2 != 0 {
         return Err(FromHexError::OddLength);
     }
-    let mut v = Vec::with_capacity(d.len() / 2);
-    v.resize(d.len() / 2, 0u8);
-    decode_into(d, v.as_mut_slice())?;
+    let out_len = d.len() / 2;
+    let mut v = Vec::with_capacity(out_len);
+    let dst = v.as_mut_ptr();
+    for i in 0..out_len {
+        let hi = digit(d[2 * i]);
+        if hi == 255 {
+            return Err(FromHexError::InvalidHexCharacter {
+                c: invalid_char(d, 2 * i),
+                index: 2 * i,
+            });
+        }
+        let lo = digit(d[2 * i + 1]);
+        if lo == 255 {
+            return Err(FromHexError::InvalidHexCharacter {
+                c: invalid_char(d, 2 * i + 1),
+                index: 2 * i + 1,
+            });
+        }
+        unsafe {
+            *dst.add(i) = hi << 4 | lo;
+        }
+    }
+    unsafe {
+        v.set_len(out_len);
+    }
     Ok(v)
 }
 
@@ -186,7 +230,7 @@ pub fn decode<T: AsRef<[u8]>>(data: T) -> Result<Vec<u8>, FromHexError> {
 /// [`FromHexError::OddLength`] if `data` has an odd number of characters,
 /// [`FromHexError::InvalidStringLength`] if it does not decode to exactly
 /// `out.len()` bytes, and [`FromHexError::InvalidHexCharacter`] if a
-/// character is not a hex digit.
+/// character is not a hex digit. On any error, `out` is left unchanged.
 ///
 /// # Examples
 ///
@@ -206,7 +250,29 @@ pub fn decode_to_slice<T: AsRef<[u8]>>(data: T, out: &mut [u8]) -> Result<(), Fr
     if d.len() / 2 != out.len() {
         return Err(FromHexError::InvalidStringLength);
     }
-    decode_into(d, out)
+    for i in 0..d.len() {
+        if digit(d[i]) == 255 {
+            return Err(FromHexError::InvalidHexCharacter {
+                c: invalid_char(d, i),
+                index: i,
+            });
+        }
+    }
+    for i in 0..out.len() {
+        out[i] = digit(d[2 * i]) << 4 | digit(d[2 * i + 1]);
+    }
+    Ok(())
+}
+
+fn encode_into_slice(d: &[u8], output: &mut [u8], digits: &[u8; 16]) -> Result<(), FromHexError> {
+    if output.len() % 2 != 0 || output.len() / 2 != d.len() {
+        return Err(FromHexError::InvalidStringLength);
+    }
+    for i in 0..d.len() {
+        output[2 * i] = digits[(d[i] >> 4) as usize];
+        output[2 * i + 1] = digits[(d[i] & 15) as usize];
+    }
+    Ok(())
 }
 
 /// Writes the lowercase hex digits of `input` into `output`, which must be
@@ -228,15 +294,32 @@ pub fn decode_to_slice<T: AsRef<[u8]>>(data: T, out: &mut [u8]) -> Result<(), Fr
 /// assert_eq!(hex::encode_to_slice(b"\x01", &mut out), Err(FromHexError::InvalidStringLength));
 /// ```
 pub fn encode_to_slice<T: AsRef<[u8]>>(input: T, output: &mut [u8]) -> Result<(), FromHexError> {
-    let d = input.as_ref();
-    if d.len() * 2 != output.len() {
-        return Err(FromHexError::InvalidStringLength);
-    }
-    for i in 0..d.len() {
-        output[2 * i] = LOWER[(d[i] >> 4) as usize];
-        output[2 * i + 1] = LOWER[(d[i] & 15) as usize];
-    }
-    Ok(())
+    encode_into_slice(input.as_ref(), output, &LOWER)
+}
+
+/// Writes the uppercase hex digits of `input` into `output`, which must be
+/// exactly twice as long as `input`.
+///
+/// # Errors
+///
+/// [`FromHexError::InvalidStringLength`] if `output.len()` is not
+/// `2 * input.len()`; `output` is left unchanged then.
+///
+/// # Examples
+///
+/// ```
+/// use hex::{self, FromHexError};
+///
+/// let mut out = [0u8; 4];
+/// assert_eq!(hex::encode_to_slice_upper(b"\x01\xab", &mut out), Ok(()));
+/// assert_eq!(&out[..], b"01AB");
+/// assert_eq!(hex::encode_to_slice_upper(b"\x01", &mut out), Err(FromHexError::InvalidStringLength));
+/// ```
+pub fn encode_to_slice_upper<T: AsRef<[u8]>>(
+    input: T,
+    output: &mut [u8],
+) -> Result<(), FromHexError> {
+    encode_into_slice(input.as_ref(), output, &UPPER)
 }
 
 /// Encoding values as hex strings.
@@ -320,7 +403,7 @@ mod tests {
 
     use super::{
         FromHex, FromHexError, ToHex, decode, decode_to_slice, encode, encode_to_slice,
-        encode_upper,
+        encode_to_slice_upper, encode_upper,
     };
 
     #[test]
@@ -378,6 +461,21 @@ mod tests {
             decode("00 1"),
             Err(FromHexError::InvalidHexCharacter { c: ' ', index: 2 })
         );
+        assert_eq!(
+            decode("abé"),
+            Err(FromHexError::InvalidHexCharacter { c: 'é', index: 2 })
+        );
+        assert_eq!(
+            decode("🦀"),
+            Err(FromHexError::InvalidHexCharacter { c: '🦀', index: 0 })
+        );
+        assert_eq!(
+            decode(b"\xff\x00"),
+            Err(FromHexError::InvalidHexCharacter {
+                c: '\u{ff}',
+                index: 0,
+            })
+        );
 
         assert_eq!(
             FromHexError::OddLength.to_string(),
@@ -398,11 +496,18 @@ mod tests {
         let mut out = [0u8; 8];
         assert_eq!(encode_to_slice(b"\xde\xad\xbe\xef", &mut out), Ok(()));
         assert_eq!(&out[..], b"deadbeef");
+        assert_eq!(encode_to_slice_upper(b"\xde\xad\xbe\xef", &mut out), Ok(()));
+        assert_eq!(&out[..], b"DEADBEEF");
 
         // Wrong output length leaves buffer unchanged
         let mut untouched = [0xaa; 4];
         assert_eq!(
             encode_to_slice(b"\x01", &mut untouched),
+            Err(FromHexError::InvalidStringLength)
+        );
+        assert_eq!(untouched, [0xaa; 4]);
+        assert_eq!(
+            encode_to_slice_upper(b"\x01", &mut untouched),
             Err(FromHexError::InvalidStringLength)
         );
         assert_eq!(untouched, [0xaa; 4]);
@@ -418,6 +523,13 @@ mod tests {
             decode_to_slice("dea", &mut decoded),
             Err(FromHexError::OddLength)
         );
+        // Invalid character leaves `out` completely unchanged
+        let mut untouched_dec = [0x55; 4];
+        assert_eq!(
+            decode_to_slice("deadbezz", &mut untouched_dec),
+            Err(FromHexError::InvalidHexCharacter { c: 'z', index: 6 })
+        );
+        assert_eq!(untouched_dec, [0x55; 4]);
 
         // ToHex and FromHex traits
         assert_eq!(b"\xca\xfe".encode_hex(), "cafe");

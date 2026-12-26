@@ -1,0 +1,102 @@
+use std::{
+    result::Result::{Err, Ok},
+    vec::Vec,
+};
+
+use hex::{self, FromHex, FromHexError, ToHex};
+
+#[test]
+fn encode_and_decode_roundtrip() {
+    assert_eq!(hex::encode(b""), "");
+    assert_eq!(hex::encode_upper(b""), "");
+    assert_eq!(hex::decode(""), Ok(Vec::new()));
+
+    assert_eq!(hex::encode("Hello"), "48656c6c6f");
+    assert_eq!(hex::encode_upper("Hello"), "48656C6C6F");
+    assert_eq!(hex::decode("48656C6c6f").unwrap(), b"Hello");
+
+    let mut all = Vec::with_capacity(256);
+    for b in 0u16..256 {
+        all.push(b as u8);
+    }
+    let lo = hex::encode(all.as_slice());
+    let hi = hex::encode_upper(all.as_slice());
+    assert_eq!(hex::decode(lo.as_str()), Ok(all.clone()));
+    assert_eq!(hex::decode(hi.as_str()), Ok(all));
+}
+
+#[test]
+fn slice_apis_and_atomic_errors() {
+    let mut enc = [0u8; 8];
+    assert_eq!(hex::encode_to_slice(b"\xde\xad\xbe\xef", &mut enc), Ok(()));
+    assert_eq!(&enc[..], b"deadbeef");
+
+    assert_eq!(
+        hex::encode_to_slice_upper(b"\xde\xad\xbe\xef", &mut enc),
+        Ok(())
+    );
+    assert_eq!(&enc[..], b"DEADBEEF");
+
+    let mut odd = [0xaa; 3];
+    assert_eq!(
+        hex::encode_to_slice(b"\x01", &mut odd),
+        Err(FromHexError::InvalidStringLength)
+    );
+    assert_eq!(odd, [0xaa; 3]);
+    assert_eq!(
+        hex::encode_to_slice_upper(b"\x01", &mut odd),
+        Err(FromHexError::InvalidStringLength)
+    );
+    assert_eq!(odd, [0xaa; 3]);
+
+    let mut dec = [0u8; 4];
+    assert_eq!(hex::decode_to_slice("DeAdBeEf", &mut dec), Ok(()));
+    assert_eq!(dec, [0xde, 0xad, 0xbe, 0xef]);
+
+    // decode_to_slice must not partially mutate `out` on invalid input.
+    let mut intact = [0x42u8; 4];
+    assert_eq!(
+        hex::decode_to_slice("deadbe!0", &mut intact),
+        Err(FromHexError::InvalidHexCharacter { c: '!', index: 6 })
+    );
+    assert_eq!(intact, [0x42u8; 4]);
+}
+
+#[test]
+fn utf8_and_raw_invalid_characters() {
+    assert_eq!(
+        hex::decode("00é"),
+        Err(FromHexError::InvalidHexCharacter { c: 'é', index: 2 })
+    );
+    assert_eq!(
+        hex::decode("00é中"),
+        Err(FromHexError::OddLength)
+    );
+    assert_eq!(
+        hex::decode("00é中a"),
+        Err(FromHexError::InvalidHexCharacter { c: 'é', index: 2 })
+    );
+    assert_eq!(
+        hex::decode("🦀"),
+        Err(FromHexError::InvalidHexCharacter { c: '🦀', index: 0 })
+    );
+    assert_eq!(
+        hex::decode(b"\x80\x81"),
+        Err(FromHexError::InvalidHexCharacter {
+            c: '\u{80}',
+            index: 0,
+        })
+    );
+}
+
+#[test]
+fn traits_to_hex_and_from_hex() {
+    assert_eq!("Hi".encode_hex(), "4869");
+    assert_eq!(b"\xca\xfe".encode_hex_upper(), "CAFE");
+    assert_eq!(Vec::<u8>::from_hex("4869"), Ok(vec![0x48u8, 0x69]));
+    assert_eq!(<[u8; 2]>::from_hex("CAFE"), Ok([0xca, 0xfe]));
+    assert_eq!(
+        <[u8; 3]>::from_hex("cafe"),
+        Err(FromHexError::InvalidStringLength)
+    );
+}
